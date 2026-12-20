@@ -1,0 +1,118 @@
+name: Convert owners manual PDF to HTML
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.pdf"
+      - "**/*.pdf"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: manual-html-conversion
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PDF converter
+        run: python -m pip install --upgrade pymupdf
+
+      - name: Convert PDF to HTML
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import html
+          import fitz
+
+          pdfs = sorted(
+              p for p in Path(".").glob("**/*.pdf")
+              if ".git" not in p.parts
+          )
+          if not pdfs:
+              raise SystemExit("No PDF file was found in the repository.")
+
+          source = pdfs[0]
+          document = fitz.open(source)
+          sections = []
+
+          for index, page in enumerate(document, start=1):
+              text = page.get_text("text").strip()
+              if text:
+                  body = f'<pre class="page-text">{html.escape(text)}</pre>'
+              else:
+                  body = (
+                      '<p class="notice">No selectable text was found on this page. '
+                      'It may contain a scanned image.</p>'
+                  )
+              sections.append(
+                  f'<section class="page" id="page-{index}">'
+                  f'<h2>Page {index}</h2>{body}</section>'
+              )
+
+          title = html.escape(document.metadata.get("title") or source.stem)
+          page_links = " ".join(
+              f'<a href="#page-{i}">{i}</a>'
+              for i in range(1, len(document) + 1)
+          )
+          output = f"""<!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>{title}</title>
+            <style>
+              :root {{ color-scheme: light dark; }}
+              body {{ max-width: 900px; margin: 0 auto; padding: 24px;
+                     font: 16px/1.6 system-ui, sans-serif; }}
+              header {{ border-bottom: 1px solid #8888; padding-bottom: 16px; }}
+              nav {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }}
+              nav a {{ padding: 3px 8px; border: 1px solid #8888;
+                       border-radius: 6px; text-decoration: none; }}
+              .page {{ padding: 20px 0; border-bottom: 1px solid #8888;
+                       scroll-margin-top: 12px; }}
+              .page-text {{ white-space: pre-wrap; overflow-wrap: anywhere;
+                            font: inherit; }}
+              .notice {{ padding: 12px; background: #8882; border-radius: 8px; }}
+              @media print {{ nav {{ display: none; }} body {{ max-width: none; }} }}
+            </style>
+          </head>
+          <body>
+            <header>
+              <h1>{title}</h1>
+              <p>Converted from <strong>{html.escape(source.name)}</strong>.
+              {len(document)} pages.</p>
+              <p>This HTML version contains extracted selectable text. Use the
+              original PDF for page images and exact formatting.</p>
+            </header>
+            <nav aria-label="Page navigation">{page_links}</nav>
+            {''.join(sections)}
+          </body>
+          </html>
+          """
+          Path("manual.html").write_text(output, encoding="utf-8")
+          print(f"Converted {source} ({len(document)} pages) to manual.html")
+          PY
+
+      - name: Commit converted HTML
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manual.html
+          if git diff --cached --quiet; then
+            echo "manual.html is already up to date."
+          else
+            git commit -m "Generate HTML version of owners manual"
+            git push
+          fi
